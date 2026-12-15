@@ -255,17 +255,35 @@ fn decoder_activation(code: Option<i32>, sortie: &str) -> Reprise {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn lecture_unite(lecture: std::io::Result<String>, conflit: &'static str) -> Result<Option<String>, Suite> {
+    match lecture {
+        Ok(texte) => Ok(Some(texte)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+            ) =>
+        {
+            Err(Suite::Reessayer)
+        }
+        Err(_) => Err(Suite::Conserver(conflit)),
+    }
+}
+
 /// Une unité manquante ne permet pas de reconstituer l'autre. Ne jamais déplacer
 /// une moitié d'installation, ni prendre une impossibilité de lecture pour une absence.
 #[cfg(target_os = "linux")]
 fn unites_d_avant(dossier: &Path, nom: &str) -> Result<Option<(String, String)>, Suite> {
-    let lire = |extension: &str| match crate::sauvegarde::lire_unite(&dossier.join(format!("{nom}.{extension}"))) {
-        Ok(texte) => Ok(Some(texte)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(Suite::Conserver(tr!(
-            "Ancienne unité non vérifiée. Vérifiez le service et sa minuterie dans systemd. Les fichiers sont conservés.",
-            "Could not verify a previous unit. Check the service and its timer in systemd. The files were kept."
-        ))),
+    let lire = |extension: &str| {
+        lecture_unite(
+            crate::sauvegarde::lire_unite(&dossier.join(format!("{nom}.{extension}"))),
+            tr!(
+                "Ancienne unité non vérifiée. Vérifiez le service et sa minuterie dans systemd. Les fichiers sont conservés.",
+                "Could not verify a previous unit. Check the service and its timer in systemd. The files were kept."
+            ),
+        )
     };
     match (lire("timer")?, lire("service")?) {
         (None, None) => Ok(None),
@@ -342,26 +360,52 @@ fn reprendre_sauvegarde() -> Reprise {
     )
 }
 
+/// Garder le fichier ouvert empêche de confondre son numéro avec celui
+/// d'un remplaçant. Après une écriture complète, vérifier aussi le contenu.
 #[cfg(target_os = "linux")]
-fn copier_unite(chemin: &Path, texte: &str) -> Result<(), Suite> {
+fn retirer_unite(chemin: &Path, fichier: &std::fs::File, attendu: Option<&str>) -> Result<(), Suite> {
+    use std::os::unix::fs::MetadataExt;
+    let incomplet = || {
+        Suite::Conserver(tr!(
+            "Retour incomplet. Vérifiez le service de sauvegarde et sa minuterie dans systemd. Les anciennes unités sont conservées.",
+            "Rollback incomplete. Check the backup service and its timer in systemd. The previous units were kept."
+        ))
+    };
+    let avant = fichier.metadata().map_err(|_| incomplet())?;
+    let intact = attendu.is_none_or(|texte| crate::sauvegarde::lire_unite(chemin).is_ok_and(|lu| lu == texte));
+    match std::fs::symlink_metadata(chemin) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(m) if intact && (m.dev(), m.ino()) == (avant.dev(), avant.ino()) => {
+            std::fs::remove_file(chemin).map_err(|_| incomplet())
+        }
+        _ => Err(incomplet()),
+    }
+}
+
+/// Seule une unité créée ici peut être retirée si la seconde pose échoue.
+#[cfg(target_os = "linux")]
+fn copier_unite(chemin: &Path, texte: &str) -> Result<Option<std::fs::File>, Suite> {
     use std::io::Write;
     match std::fs::File::create_new(chemin) {
         Ok(mut f) => {
-            if f.write_all(texte.as_bytes()).is_err() {
-                let _ = std::fs::remove_file(chemin);
+            if f.write_all(texte.as_bytes()).and_then(|()| f.sync_all()).is_err() {
+                retirer_unite(chemin, &f, None)?;
                 return Err(Suite::Reessayer);
             }
-            Ok(())
+            Ok(Some(f))
         }
         // Une relance accepte les mêmes unités, jamais une autre installation.
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => match crate::sauvegarde::lire_unite(chemin) {
-            Ok(lu) if lu == texte => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Suite::Reessayer),
-            _ => Err(Suite::Conserver(tr!(
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let conflit = tr!(
                 "Unité de destination différente ou non vérifiée. Vérifiez les deux configurations de sauvegarde avant de les réunir.",
                 "The destination unit is different or unverified. Check both backup configurations before merging them."
-            ))),
-        },
+            );
+            match lecture_unite(crate::sauvegarde::lire_unite(chemin), conflit)? {
+                Some(lu) if lu == texte => Ok(None),
+                Some(_) => Err(Suite::Conserver(conflit)),
+                None => Err(Suite::Reessayer),
+            }
+        }
         Err(_) => Err(Suite::Reessayer),
     }
 }
@@ -380,8 +424,14 @@ fn sauvegarde_dans(
     let vieux = ancien(timer);
     let actif = active(&vieux)?;
     let (t, s) = (unite_sauvegarde(&t), unite_sauvegarde(&s));
-    copier_unite(&dossier.join(service), &s)?;
-    copier_unite(&dossier.join(timer), &t)?;
+    let chemin = dossier.join(service);
+    let cree = copier_unite(&chemin, &s)?;
+    if let Err(raison) = copier_unite(&dossier.join(timer), &t) {
+        if let Some(fichier) = cree {
+            retirer_unite(&chemin, &fichier, Some(&s))?;
+        }
+        return Err(raison);
+    }
     if !systeme("systemctl", &["--user", "daemon-reload"]) {
         return Err(Suite::Reessayer);
     }
@@ -1199,6 +1249,116 @@ mod tests {
             assert!(!d.join(nom).exists());
             assert!(d.join(ancien(nom)).is_file());
         }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reprise_minuterie_differente() {
+        use std::os::unix::fs::MetadataExt;
+        let d = crate::essais::temporaire().join("migration-minuterie-differente");
+        std::fs::create_dir_all(&d).unwrap();
+        let t = "vanguard-sauvegarde.timer";
+        let s = "vanguard-sauvegarde.service";
+        std::fs::write(d.join(ancien(t)), "minuterie\n").unwrap();
+        std::fs::write(d.join(ancien(s)), "service\n").unwrap();
+        std::fs::write(d.join(t), "personnelle\n").unwrap();
+        for existe in [false, true] {
+            let avant = existe.then(|| {
+                std::fs::write(d.join(s), "service\n").unwrap();
+                std::fs::File::open(d.join(s)).unwrap()
+            });
+            let r = sauvegarde_dans(
+                &d,
+                |_, _| panic!("commande inattendue"),
+                |nom| {
+                    assert_eq!(nom, ancien(t));
+                    Ok(true)
+                },
+                |_, _| panic!("note inattendue"),
+            );
+            assert!(matches!(r, Err(Suite::Conserver(_))));
+            assert!(bilan_reglages(&d, [(r, "essai")]));
+            assert_eq!(std::fs::read_to_string(d.join(ancien(t))).unwrap(), "minuterie\n");
+            assert_eq!(std::fs::read_to_string(d.join(ancien(s))).unwrap(), "service\n");
+            assert_eq!(std::fs::read_to_string(d.join(t)).unwrap(), "personnelle\n");
+            if let Some(f) = avant {
+                assert_eq!(
+                    std::fs::symlink_metadata(d.join(s)).unwrap().ino(),
+                    f.metadata().unwrap().ino()
+                );
+                assert_eq!(std::fs::read_to_string(d.join(s)).unwrap(), "service\n");
+            } else {
+                assert_eq!(
+                    std::fs::symlink_metadata(d.join(s)).unwrap_err().kind(),
+                    std::io::ErrorKind::NotFound
+                );
+            }
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reprise_lecture_unite() {
+        use std::io::ErrorKind;
+        let d = crate::essais::temporaire().join("migration-lecture-unite");
+        std::fs::create_dir_all(&d).unwrap();
+        let temoin = d.join("reprise-reglages.en-cours");
+        std::fs::write(&temoin, "").unwrap();
+        for erreur in [
+            ErrorKind::TimedOut,
+            ErrorKind::WouldBlock,
+            ErrorKind::Interrupted,
+            ErrorKind::InvalidData,
+        ] {
+            let temporaire = erreur != ErrorKind::InvalidData;
+            migrer(
+                &d.join("avant"),
+                &d,
+                || Some("programme".to_owned()),
+                |_| {
+                    let r = lecture_unite(Err(erreur.into()), "conflit").map(|_| false);
+                    if temporaire {
+                        assert_eq!(r, Err(Suite::Reessayer));
+                    } else {
+                        assert_eq!(r, Err(Suite::Conserver("conflit")));
+                    }
+                    bilan_reglages(&d, [(r, "essai")])
+                },
+            );
+            assert_eq!(temoin.try_exists().unwrap(), temporaire);
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reprise_unite_remplacee() {
+        let d = crate::essais::temporaire().join("migration-remplacement");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("vanguard-sauvegarde.service");
+        let f = copier_unite(&p, "service").unwrap().unwrap();
+        assert!(copier_unite(&p, "service").unwrap().is_none());
+        std::fs::write(&p, "modifie").unwrap();
+        let incomplet = || {
+            let Err(Suite::Conserver(raison)) = retirer_unite(&p, &f, Some("service")) else {
+                panic!("retour incomplet non signalé");
+            };
+            assert!(raison.contains(tr!("Retour incomplet", "Rollback incomplete")));
+        };
+        incomplet();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "modifie");
+        std::fs::rename(&p, d.join("deplace")).unwrap();
+        std::fs::write(&p, "service").unwrap();
+        incomplet();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "service");
+        std::fs::remove_file(&p).unwrap();
+        std::os::unix::fs::symlink(d.join("deplace"), &p).unwrap();
+        assert!(matches!(retirer_unite(&p, &f, None), Err(Suite::Conserver(_))));
+        assert!(p.is_symlink());
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(retirer_unite(&p, &f, Some("service")), Ok(()));
         std::fs::remove_dir_all(d).unwrap();
     }
 
