@@ -23,6 +23,7 @@ use crate::machine::gestes_unix::ActionUnite;
 use crate::machine::{Constat, alerte, impossible, ok};
 #[cfg(target_os = "linux")]
 use crate::modele::Echec;
+use crate::protection::sortantes::PidsTcp;
 use crate::risk::Niveau;
 use crate::ui::*;
 
@@ -841,11 +842,11 @@ fn pids_dans_ss(sortie: &str) -> (std::collections::BTreeSet<u32>, bool) {
     (pids, complet)
 }
 
-fn etat_du_pid(connectes: Option<&std::collections::BTreeSet<u32>>, pid: Option<u32>) -> Connexion {
+fn etat_du_pid(connectes: Option<&PidsTcp>, pid: Option<u32>) -> Connexion {
     match connectes.zip(pid) {
-        Some((liste, p)) if liste.contains(&p) => Connexion::Ouverte,
-        Some(_) => Connexion::NonVue,
-        None => Connexion::Inconnue,
+        Some((liste, p)) if liste.connectes.contains(&p) => Connexion::Ouverte,
+        Some((liste, p)) if !liste.illisibles.contains(&p) => Connexion::NonVue,
+        _ => Connexion::Inconnue,
     }
 }
 
@@ -1222,7 +1223,7 @@ fn processus(t: &mut Vec<Trouvaille>) -> bool {
     let connectes = crate::protection::sortantes::processus_connectes().or_else(|| {
         sortie_de("ss", &["-tnpH", "state", "established"], 15).and_then(|s| {
             let (pids, complet) = pids_dans_ss(&s);
-            complet.then_some(pids)
+            complet.then(|| PidsTcp::complets(pids))
         })
     });
     let Some(pids) = crate::socle::processus::pids() else {
@@ -2137,6 +2138,7 @@ fn lire_windows(sortie: &str) -> Option<Vec<Trouvaille>> {
             .iter()
             .map(|l| l.trim().parse::<u32>().ok())
             .collect::<Option<_>>()
+            .map(PidsTcp::complets)
     });
     let mut inconnus_connectes: Vec<(&str, &str)> = Vec::new();
     for l in section(Some(sortie), "PRC").unwrap_or_default() {
@@ -3980,7 +3982,7 @@ mod tests {
             if pids_dans_ss(&ss)
                 .0
                 .iter()
-                .all(|p| avant.contains(p) || apres.contains(p))
+                .all(|p| avant.connectes.contains(p) || apres.connectes.contains(p))
             {
                 return;
             }
@@ -4110,16 +4112,27 @@ mod tests {
     }
 
     #[test]
+    fn connexion_inconnue_si_descripteurs_illisibles() {
+        let releve = PidsTcp {
+            connectes: [41, 42].into(),
+            illisibles: [42, 43].into(),
+        };
+        let etat = |pid| etat_du_pid(Some(&releve), Some(pid));
+        assert_eq!(etat(41), Connexion::Ouverte);
+        assert_eq!(etat(42), Connexion::Ouverte);
+        assert_eq!(etat(43), Connexion::Inconnue);
+        assert_eq!(etat(44), Connexion::NonVue);
+        assert!(matches!(fermeture("AnyDesk", etat(43), None), Fermeture::Refus(_)));
+    }
+
+    #[test]
     fn ss_sans_proprietaire_incomplet() {
         assert!(pids_dans_ss("").1);
         assert!(!pids_dans_ss("0 0 192.0.2.2:12 192.0.2.3:80").1);
         assert!(!pids_dans_ss("0 0 192.0.2.2:12 192.0.2.3:80 pid=31,pid=?").1);
         assert!(pids_dans_ss("0 0 192.0.2.2:12 192.0.2.3:80 pid=31").1);
         assert_eq!(etat_du_pid(None, Some(41)), Connexion::Inconnue);
-        assert_eq!(
-            etat_du_pid(Some(&std::collections::BTreeSet::new()), None),
-            Connexion::Inconnue
-        );
+        assert_eq!(etat_du_pid(Some(&PidsTcp::default()), None), Connexion::Inconnue);
     }
 
     /// Défense D6d : un outil connecté est refusé sans question, quoi qu'en dise la garde de session ; pas connecté,
