@@ -242,13 +242,21 @@ fn agir(j: &Jeton, accord: &str) -> (Option<String>, Issue) {
     // Une annulation ne naît que de ce que Vanguard a posé : refusée, la note ne garde que les lignes qu'il n'a pas pu
     // remettre (aucune : elle part). Gardée entière, elle aurait « remis » une valeur changée par un autre, jamais
     // posée par Vanguard : un relâchement (campagne B, P-2).
-    if let Err(r) = &pose {
-        crate::optimiser::annulables::garder_seulement(&id, &r.encore);
-    }
-    crate::changements::finir(&id, pose.is_ok());
     if let Err(r) = pose {
-        return (regle, Issue::Echec(trf!("non fait : {}", "not done: {}", r.echec)));
+        let note_a_jour = crate::optimiser::annulables::garder_seulement(&id, &r.encore);
+        crate::changements::finir(&id, false);
+        let raison = if note_a_jour {
+            trf!("non fait : {}", "not done: {}", r.echec)
+        } else {
+            trf!(
+                "{}. Mise à jour de la note non confirmée. Vérifiez les changements avant toute annulation.",
+                "{}. Note update unconfirmed. Check the changes before undoing anything.",
+                r.echec
+            )
+        };
+        return (regle, Issue::Echec(raison));
     }
+    crate::changements::finir(&id, true);
     // 8. La relecture d'après : le constat a-t-il disparu ? Une relecture refusée (autre programme lancé) ne compte
     // pas comme corrigé.
     let corrige = matches!(

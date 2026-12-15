@@ -436,57 +436,69 @@ fn apres_application_dans(issues: &[(String, bool)], dossier: &Path) {
 /// Après une pose refusée (`machine::appliquer`) : la note `id` ne garde que les valeurs de `gestes`, celles que
 /// Vanguard a posées sans pouvoir les remettre ; sans aucune, elle part. Une annulation ne naît que de ce que Vanguard a
 /// réellement posé : elle ne « remet » jamais une valeur qu'un autre a changée (campagne B, P-2).
-pub(crate) fn garder_seulement(id: &str, gestes: &[String]) {
-    garder_seulement_dans(id, gestes, &crate::reseau::dossier_local());
+pub(crate) fn garder_seulement(id: &str, gestes: &[String]) -> bool {
+    garder_seulement_dans(id, gestes, &crate::reseau::dossier_local())
 }
 
-fn garder_seulement_dans(id: &str, gestes: &[String], dossier: &Path) {
+/// Relire le fichier scellé sous le même verrou. Une écriture dont le résultat
+/// ne se vérifie pas ne permet pas d'annoncer que la note a été retirée.
+fn retrait_enregistre(h: &Historique, dossier: &Path) -> bool {
+    sauver_dans(h, dossier)
+        && super::lire_dans(dossier).is_some_and(|(relu, adopte)| !adopte && relu.reglages == h.reglages)
+}
+
+fn garder_seulement_dans(id: &str, gestes: &[String], dossier: &Path) -> bool {
     let Some(_notes) = tenir_les_notes(dossier) else {
-        return;
+        return false;
     };
-    let mut h = charger_dans(dossier);
+    let Some((mut h, _)) = super::lire_dans(dossier) else {
+        return false;
+    };
     let Some(a) = h.reglages.get_mut(id) else {
-        return;
+        return gestes.is_empty();
     };
-    if a.gestes.len() == a.valeurs.len() {
-        let (g, v): (Vec<String>, Vec<Valeur>) = std::mem::take(&mut a.gestes)
-            .into_iter()
-            .zip(std::mem::take(&mut a.valeurs))
-            .filter(|(g, _)| gestes.contains(g))
-            .unzip();
-        a.gestes = g;
-        a.valeurs = v;
-        a.identites.retain(|g, _| gestes.contains(g));
-    } else {
-        // Une forme inattendue : rien n'y est gardé à moitié.
-        a.valeurs.clear();
+    if a.gestes.len() != a.valeurs.len() || !gestes.iter().all(|g| a.gestes.contains(g)) {
+        return false;
     }
+    let (g, v) = std::mem::take(&mut a.gestes)
+        .into_iter()
+        .zip(std::mem::take(&mut a.valeurs))
+        .filter(|(g, _)| gestes.contains(g))
+        .unzip();
+    a.gestes = g;
+    a.valeurs = v;
+    a.identites.retain(|g, _| gestes.contains(g));
     if a.valeurs.is_empty() {
         h.reglages.remove(id);
     }
-    sauver_dans(&h, dossier);
+    retrait_enregistre(&h, dossier)
 }
 
 /// Oublie ces notes sans rien défaire : la correction est faite, mais l'enfant l'a dite non annulable (le dernier
 /// élévateur retiré) ; « Tout remettre » ne doit plus la proposer.
 #[cfg(not(windows))]
-pub(crate) fn oublier(ids: &[String]) {
-    if !ids.is_empty() {
-        oublier_dans(ids, &crate::reseau::dossier_local());
+pub(crate) fn oublier(ids: &[String]) -> bool {
+    let ok = ids.is_empty() || oublier_dans(ids, &crate::reseau::dossier_local());
+    if !ok {
+        tre!(
+            "Attention : retrait des notes non confirmé. Des changements peuvent encore apparaître dans « Tout remettre ».",
+            "Warning: note removal unconfirmed. Changes may still appear in “Put everything back”."
+        );
     }
+    ok
 }
 
 #[cfg(any(not(windows), test))]
-fn oublier_dans(ids: &[String], dossier: &Path) {
+fn oublier_dans(ids: &[String], dossier: &Path) -> bool {
     let Some(_notes) = tenir_les_notes(dossier) else {
-        return;
+        return false;
     };
-    let mut h = charger_dans(dossier);
+    let Some((mut h, _)) = super::lire_dans(dossier) else {
+        return false;
+    };
     let avant = h.reglages.len();
     h.reglages.retain(|id, _| !ids.contains(id));
-    if h.reglages.len() != avant {
-        sauver_dans(&h, dossier);
-    }
+    h.reglages.len() == avant || retrait_enregistre(&h, dossier)
 }
 
 /// Une note hors du catalogue (correction du bilan, réglage pour jouer) : rebâtie d'après ses gestes.
@@ -737,7 +749,7 @@ pub(crate) enum Issue {
     PasRevenu(Vec<String>),
     /// Pas tenté : pourquoi.
     Refuse(String),
-    /// Plus de note (déjà annulé) : rien à faire.
+    /// Aucune note dans un historique lisible. Rien à faire.
     Absent,
 }
 
@@ -781,7 +793,17 @@ pub(super) fn defaire_dans(
         let issues = ids.iter().map(|id| (id.clone(), Issue::Refuse(refus.into()))).collect();
         return (issues, vec![false; en_plus.len()]);
     };
-    let mut h = charger_dans(dossier);
+    // On annule uniquement des notes déjà enregistrées. Une migration du menu n'est
+    // pas une preuve de ce qui avait été confirmé.
+    let Some((mut h, _)) = super::lire_dans(dossier) else {
+        let refus = tr!(
+            "historique des réglages indisponible ou non vérifié",
+            "settings history unavailable or unverified"
+        );
+        let issues = ids.iter().map(|id| (id.clone(), Issue::Refuse(refus.into()))).collect();
+        return (issues, vec![false; en_plus.len()]);
+    };
+    retirer_protections(&mut h, dossier, false);
     let tous = notes_rebaties(&h);
     let au_demarrage = super::demarrage::ListeDuJour::new();
     let mut issues: Vec<(String, Option<Issue>)> = Vec::with_capacity(ids.len());
@@ -790,6 +812,21 @@ pub(super) fn defaire_dans(
     for id in ids {
         if !h.reglages.contains_key(id) {
             issues.push((id.clone(), Some(Issue::Absent)));
+            continue;
+        }
+        // Depuis l'aperçu, une autre session a pu noter une correction de la même cible.
+        // « Tout remettre » traite déjà les plus récentes en premier, sauf en cas de refus.
+        if plus_recente_sur_le_meme(&h, id, &|autre| !choisis.iter().any(|r| r.id == autre)).is_some() {
+            issues.push((
+                id.clone(),
+                Some(Issue::Refuse(
+                    tr!(
+                        "une note plus récente touche la même cible. Revoyez les changements et annulez-la d'abord",
+                        "a newer note affects the same item. Review the changes and undo it first"
+                    )
+                    .into(),
+                )),
+            ));
             continue;
         }
         let refus = |fr: &str, en: &str| Some(Issue::Refuse(if crate::langue::anglais() { en } else { fr }.into()));
@@ -1273,6 +1310,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dossier);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nouvelle_note_pendant_la_question_impose_un_nouvel_apercu() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::essais::Jetable::nouveau("deux-sessions");
+        let f = d.join("exemple");
+        std::fs::write(&f, "alice").unwrap();
+        let changer = |mode| std::fs::set_permissions(&f, std::fs::Permissions::from_mode(mode)).unwrap();
+        let gestes = [Geste::droits(&f).unwrap()];
+        changer(0o644);
+        let a = relever("bilan:a".into(), "Premier réglage", &gestes).unwrap();
+        assert!(noter_dans(&[&a], &d));
+        changer(0o640);
+        let apercu = charger_dans(&d);
+        assert_eq!(plus_recente_sur_le_meme(&apercu, &a.id, &|_| true), None);
+        let b = relever("bilan:b".into(), "Deuxième réglage", &gestes).unwrap();
+        assert!(noter_dans(&[&b], &d));
+        changer(0o600);
+        let (issues, _) = defaire_dans(std::slice::from_ref(&a.id), &[], false, &d);
+        assert!(matches!(&issues[..], [(_, Issue::Refuse(_))]), "{issues:?}");
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(charger_dans(&d).reglages.len(), 2);
+        let (issues, _) = defaire_dans(&[b.id.clone(), a.id.clone()], &[], false, &d);
+        assert_eq!(issues, [(b.id, Issue::Revenu), (a.id, Issue::Revenu)]);
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o644);
+    }
+
+    #[test]
+    fn verrou_indisponible_aucun_retrait_confirme() {
+        let d = crate::essais::Jetable::nouveau("notes-verrou");
+        let a = note("bilan:a", "2026-11-11", &["ntp"], &[Some("yes")]);
+        assert!(sauver_dans(&historique(vec![a]), &d));
+        std::fs::create_dir(d.join(super::super::VERROU_NOTES)).unwrap();
+        assert!(!garder_seulement_dans("bilan:a", &[], &d));
+        assert!(!oublier_dans(&["bilan:a".into()], &d));
+        assert!(super::super::lire_dans(&d).unwrap().0.reglages.contains_key("bilan:a"));
+    }
+
+    #[test]
+    fn oubli_refuse_si_l_historique_ne_se_lit_pas() {
+        let d = crate::essais::Jetable::nouveau("notes-illisibles");
+        std::fs::create_dir(d.join(crate::sceau::REGLAGES)).unwrap();
+        assert!(!oublier_dans(&["bilan:a".into()], &d));
+        assert!(!garder_seulement_dans("bilan:a", &[], &d));
+        assert!(d.join(crate::sceau::REGLAGES).is_dir());
+    }
+
+    #[test]
+    fn ecriture_des_notes_refusee_aucun_retrait_confirme() {
+        let d = crate::essais::Jetable::nouveau("notes-sauvegarde");
+        let a = note("bilan:a", "2026-11-11", &["ntp", "module|ntsync"], &[Some("yes"), None]);
+        let h = historique(vec![a]);
+        assert!(sauver_dans(&h, &d));
+        let verrou = d.join("sceaux.verrou");
+        std::fs::remove_file(&verrou).unwrap();
+        std::fs::create_dir(&verrou).unwrap();
+        let garder = garder_seulement_dans("bilan:a", &["ntp".into()], &d);
+        let oublier = oublier_dans(&["bilan:a".into()], &d);
+        assert_eq!(super::super::lire_dans(&d).unwrap().0.reglages, h.reglages);
+        assert_eq!((garder, oublier), (false, false));
+    }
+
     /// Une note oubliée (geste dit non annulable par l'enfant) quitte l'historique scellé ; les autres restent.
     #[test]
     fn oublier_ne_retire_que_les_notes_nommees() {
@@ -1285,7 +1384,7 @@ mod tests {
         );
         let b = note("bilan:b", "2026-11-06", &["droits|/home/alice/.netrc"], &[Some("0644")]);
         assert!(sauver_dans(&historique(vec![a, b.clone()]), &d));
-        oublier_dans(&["bilan:a".to_string(), "bilan:absente".to_string()], &d);
+        assert!(oublier_dans(&["bilan:a".to_string(), "bilan:absente".to_string()], &d));
         let relu = charger_dans(&d);
         assert!(!relu.reglages.contains_key("bilan:a"));
         assert_eq!(relu.reglages.get("bilan:b"), Some(&b.1));
@@ -1322,13 +1421,13 @@ mod tests {
         let a = note("bilan:a", "2026-11-11", &[netrc, cle], &[Some("0644"), Some("0640")]);
         let b = note("bilan:b", "2026-11-11", &[netrc], &[Some("0644")]);
         assert!(sauver_dans(&historique(vec![a, b.clone()]), &d));
-        garder_seulement_dans("bilan:a", &[cle.to_string()], &d);
+        assert!(garder_seulement_dans("bilan:a", &[cle.to_string()], &d));
         let relu = charger_dans(&d);
         let gardee = relu.reglages.get("bilan:a").expect("note partie");
         assert_eq!(gardee.gestes, [cle.to_string()]);
         assert_eq!(gardee.valeurs.len(), 1);
         assert_eq!(relu.reglages.get("bilan:b"), Some(&b.1));
-        garder_seulement_dans("bilan:a", &[], &d);
+        assert!(garder_seulement_dans("bilan:a", &[], &d));
         let relu = charger_dans(&d);
         assert!(!relu.reglages.contains_key("bilan:a"));
         assert_eq!(relu.reglages.get("bilan:b"), Some(&b.1));
@@ -1615,7 +1714,7 @@ mod tests {
             .replace("0600", "0666");
         std::fs::write(d.join(crate::sceau::REGLAGES), texte).unwrap();
         let (issues, _) = defaire_dans(std::slice::from_ref(&r.id), &[], false, &d);
-        assert_eq!(issues, [(r.id.clone(), Issue::Absent)]);
+        assert!(matches!(&issues[..], [(_, Issue::Refuse(_))]), "{issues:?}");
         assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o7777, 0o600);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1660,7 +1759,7 @@ mod tests {
             crate::sceau::Lecture::Adopte(_)
         ));
         let (issues, _) = defaire_dans(&["bilan:1".into()], &[], false, &d);
-        assert_eq!(issues, [("bilan:1".to_string(), Issue::Absent)]);
+        assert!(matches!(&issues[..], [(_, Issue::Refuse(_))]), "{issues:?}");
         assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o7777, 0o600);
         let _ = std::fs::remove_dir_all(&d);
     }
