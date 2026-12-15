@@ -295,6 +295,16 @@ fn comparer(reference: &Etat, actuel: &Etat, illisibles: &[String]) -> Ecarts {
             e.modifies.push(f.clone());
         }
     }
+    // Une entrée connue ou un dossier contenant des entrées connues est devenu illisible.
+    // Comparer les composantes du chemin pour ne pas confondre D et D2. Une alerte par
+    // chemin en défaut, jamais une suppression par enfant qu'on ne peut plus voir.
+    for p in illisibles {
+        if reference.keys().any(|f| Path::new(f).starts_with(p)) {
+            e.pertes.push(p.clone());
+        }
+    }
+    e.pertes.sort_unstable();
+    e.pertes.dedup();
     e.supprimes = reference
         .keys()
         .filter(|f| !actuel.contains_key(*f) && !illisibles.iter().any(|p| Path::new(f).starts_with(p)))
@@ -313,7 +323,13 @@ fn reserves(e: &Ecarts, illisibles: &[String]) -> Vec<String> {
             e.par_date
         ));
     }
-    let transitions = e.pertes.len().saturating_add(e.retours.len());
+    // Une lecture impossible n'est pas un passage du contenu aux métadonnées.
+    let transitions = e
+        .pertes
+        .iter()
+        .filter(|p| !illisibles.contains(p))
+        .count()
+        .saturating_add(e.retours.len());
     if transitions > 0 {
         manques.push(trf!(
             "Méthode de lecture changée pour {} fichier(s). Contenu non comparable.",
@@ -430,8 +446,8 @@ fn juger(total: usize, e: &Ecarts) -> Constat {
             )
         } else {
             trf!(
-                "{} fichier(s) critique(s) modifié(s) ou devenu(s) illisible(s) depuis la référence : {}. Vérifiez les accès avec « vanguard integrite ».",
-                "{} critical file(s) changed or became unreadable since the reference: {}. Check access with “vanguard integrity”.",
+                "{} chemin(s) critique(s) modifié(s) ou devenu(s) illisible(s) depuis la référence : {}. Vérifiez les accès avec « vanguard integrite ».",
+                "{} critical path(s) changed or became unreadable since the reference: {}. Check access with “vanguard integrity”.",
                 e.total(),
                 resume(&exemples, 3, ", ")
             )
@@ -492,7 +508,7 @@ fn a_notifier(
     for f in illisibles {
         tous.insert(f.clone(), "illisible".into());
     }
-    let nouveaux = tous
+    let mut nouveaux: Vec<_> = tous
         .iter()
         .filter(|(f, h)| match signales.get(*f) {
             None => true,
@@ -502,6 +518,17 @@ fn a_notifier(
         })
         .map(|(f, _)| f.clone())
         .collect();
+    // Le résumé ne montre que trois noms, puis retient tous les états. Citer en premier
+    // les pertes connues et ensuite les autres lectures incomplètes, avant les ajouts.
+    nouveaux.sort_by_key(|f| {
+        if e.pertes.binary_search(f).is_ok() {
+            0
+        } else if tous.get(f).is_some_and(|h| h == "illisible") {
+            1
+        } else {
+            2
+        }
+    });
     (nouveaux, tous)
 }
 
@@ -1011,6 +1038,73 @@ mod tests {
     }
 
     #[test]
+    fn perte_de_lecture_d_un_chemin_suivi() {
+        let avant: Etat = [
+            ("D/a".into(), "b3:aa".into()),
+            ("D/b".into(), "meta:1:1".into()),
+            ("D2/c".into(), "b3:cc".into()),
+        ]
+        .into();
+        let actuel: Etat = [("D2/c".into(), "b3:cc".into())].into();
+        let trous = vec!["D".into(), "inconnu".into()];
+        let e = comparer(&avant, &actuel, &trous);
+        assert_eq!(e.pertes, ["D"]);
+        assert_eq!(e.compares, 1);
+        assert_eq!(e.supprimes, Vec::<String>::new());
+        assert_eq!(reserves(&e, &trous).len(), 2, "aucun changement de méthode");
+        let c = constat_de(Reference::Valable(avant.clone()), || (actuel, trous));
+        assert_eq!(c.probleme, Some(Niveau::Moyen));
+        let e = comparer(&avant, &avant, &["D/ab".into(), "D2/c/suite".into()]);
+        assert!(e.vide());
+        let autre: Etat = [("D2/c".into(), "b3:cc".into())].into();
+        assert!(comparer(&autre, &autre, &["D".into()]).vide());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn perte_de_lecture_d_un_lien_casse() {
+        let racine = crate::essais::Jetable::nouveau("integrite-lien");
+        let dossier = racine.join("d");
+        std::fs::create_dir(&dossier).unwrap();
+        let cible = racine.join("cible");
+        std::fs::write(&cible, b"avant").unwrap();
+        let lien = dossier.join("lien");
+        std::os::unix::fs::symlink(&cible, &lien).unwrap();
+        let cibles = [dossier];
+        let (avant, erreurs) = relever(&cibles);
+        assert!(erreurs.is_empty() && avant.len() == 1);
+        std::fs::remove_file(cible).unwrap();
+        let (apres, trous) = relever(&cibles);
+        assert_eq!(trous, [lien.display().to_string()]);
+        let e = comparer(&avant, &apres, &trous);
+        assert_eq!(e.pertes, trous);
+        assert_eq!(e.supprimes, Vec::<String>::new());
+        assert!(!peut_enregistrer(&Reference::Valable(avant), &(apres, trous)));
+    }
+
+    #[test]
+    fn les_pertes_precedent_les_autres_changements() {
+        let suivi = crate::essais::Jetable::nouveau("integrite-priorites");
+        let avant: Etat = [("z-service".into(), "b3:ff".into()), ("y/cle".into(), "b3:cc".into())].into();
+        let actuel: Etat = ["a", "b", "c", "z-service"]
+            .into_iter()
+            .map(|nom| {
+                (
+                    nom.to_string(),
+                    if nom == "z-service" { "meta:12:1" } else { "b3:aa" }.into(),
+                )
+            })
+            .collect();
+        let passe = || signaler_dans(&suivi, &avant, (actuel.clone(), vec!["y".into(), "x-nouveau".into()]));
+        let message = passe().expect("nouveaux écarts");
+        assert!(
+            message.starts_with("y (") && message.contains("z-service (") && message.contains("x-nouveau ("),
+            "{message}"
+        );
+        assert_eq!(passe(), None);
+    }
+
+    #[test]
     fn suivi_de_chaque_transition_et_chaque_lecture_refusee() {
         let suivi = crate::essais::Jetable::nouveau("integrite-suivi");
         let avant: Etat = [("service".into(), "b3:aa".into())].into();
@@ -1068,6 +1162,8 @@ mod tests {
             return crate::essais::saute("le compte peut lire un dossier sans droit de lecture");
         }
         assert_eq!(relever(&cibles).1, [dossier.display().to_string()]);
+        let c = constat_de(Reference::Valable(avant.clone()), || relever(&cibles));
+        assert_eq!(c.probleme, Some(Niveau::Moyen), "{}", c.message);
         let message = passe().expect("perte de lecture du dossier");
         assert!(
             message.contains("services") && !message.contains("exemple.service"),
@@ -1128,6 +1224,7 @@ mod tests {
         );
         let e = comparer(&avant, &lecture.0, &lecture.1);
         assert_eq!(e.modifies, [p.display().to_string()]);
+        assert_eq!(e.pertes, [dossier.display().to_string()]);
         assert_eq!(e.supprimes, Vec::<String>::new());
         assert!(!peut_enregistrer(&Reference::Valable(avant.clone()), &lecture));
         assert!(!peut_enregistrer(&Reference::Absente, &lecture));
