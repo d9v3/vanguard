@@ -5,9 +5,11 @@
 
 #![warn(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
-use crate::agent::sortie::{self, EtatMission, Fichier, MissionVue, Pourquoi, Sorte, Vue};
+use crate::agent::etat::{self as fichiers, Interrupteurs};
+use crate::agent::sortie::{self, EtatMission, Fichier, GenreVu, MissionVue, Pourquoi, Sorte, Vue};
 use crate::agent::{Decision, Levier, MissionId};
 use crate::ui::*;
+use std::path::Path;
 
 /// Le journal montré au plus, le plus récent d'abord.
 const JOURNAL_MAX: usize = 40;
@@ -169,6 +171,10 @@ fn quand(secondes: i64) -> String {
 
 /// L'écran des missions, lu sans rien écrire.
 pub(crate) fn afficher_missions(vue: &Vue) {
+    afficher_lignes(vue, None);
+}
+
+fn afficher_lignes(vue: &Vue, menu: Option<&Ecran>) {
     titre(tr!("Missions de l'agent", "Agent missions"));
     afficher_aligne(
         "  ",
@@ -181,7 +187,11 @@ pub(crate) fn afficher_missions(vue: &Vue) {
     );
     println!();
     for (i, m) in vue.missions.iter().enumerate() {
-        afficher_aligne(&format!("  {TOUCHE}{}{RESET} ", i.saturating_add(1)), &ligne(m), 4, "");
+        let mut texte = ligne(m);
+        if let Some(ecran) = menu {
+            texte.push_str(ecran.action(m.nom));
+        }
+        afficher_aligne(&format!("  {TOUCHE}{}{RESET} ", i.saturating_add(1)), &texte, 4, "");
         afficher_aligne("    ", role(m.nom), 4, GRIS);
     }
     if matches!(vue.interrupteurs, Fichier::Douteux) {
@@ -250,23 +260,87 @@ pub(crate) fn afficher_tout() {
     afficher_journal();
 }
 
+/// Les numéros et le sens des gestes restent ceux de l'écran, y compris quand l'arrêt de
+/// l'agent ou un journal douteux masque la position d'un interrupteur individuel.
+struct Ecran {
+    vue: Vue,
+    coupees: std::collections::BTreeSet<MissionId>,
+}
+
+impl Ecran {
+    fn lire(dossier: &Path) -> Self {
+        let vue = sortie::vue_dans(dossier);
+        let lu = fichiers::lire_sans_ecrire_dans::<Interrupteurs>(dossier, fichiers::AGENT).utilisable();
+        let coupees = vue
+            .missions
+            .iter()
+            .filter(|m| match (m.etat, m.pourquoi) {
+                (EtatMission::EnMarche, _) => false,
+                (_, Some(Pourquoi::CoupeeIci | Pourquoi::InterrupteursDouteux)) => true,
+                _ => lu
+                    .as_ref()
+                    .map_or(m.genre != GenreVu::Detection, |i| i.coupees.contains(&m.nom)),
+            })
+            .map(|m| m.nom)
+            .collect();
+        Self { vue, coupees }
+    }
+
+    fn action(&self, id: MissionId) -> &'static str {
+        if self.coupees.contains(&id) {
+            tr!(" — activer l'interrupteur", " — enable the switch")
+        } else {
+            tr!(" — couper l'interrupteur", " — disable the switch")
+        }
+    }
+
+    fn mission(&self, numero: usize) -> Option<MissionId> {
+        self.vue.missions.get(numero.checked_sub(1)?).map(|m| m.nom)
+    }
+
+    fn appliquer(&self, dossier: &Path, id: MissionId) -> (bool, std::io::Result<bool>) {
+        let couper = !self.coupees.contains(&id);
+        let fait = crate::agent::geste_dans(dossier).and_then(|g| {
+            // On ne garde aucun verrou pendant la saisie. Le même verrou couvre ensuite
+            // la comparaison et l'écriture de la cible choisie, sans inverser la valeur relue.
+            let maintenant = sortie::vue_dans(dossier);
+            let etat_de = |vue: &Vue| vue.missions.iter().find(|m| m.nom == id).map(|m| (m.etat, m.pourquoi));
+            let affiche = etat_de(&self.vue);
+            if affiche.is_none()
+                || affiche != etat_de(&maintenant)
+                || self.vue.agent != maintenant.agent
+                || self.vue.interrupteurs != maintenant.interrupteurs
+                || crate::agent::mission_coupee_dans(dossier, id) == couper
+            {
+                return Err(std::io::Error::other(tr!(
+                    "L'état a changé depuis l'affichage. Vérifiez la mission et choisissez de nouveau.",
+                    "The state has changed since this screen was shown. Check the mission and choose again."
+                )));
+            }
+            crate::agent::couper_dans(dossier, id, couper, &g)
+        });
+        (couper, fait)
+    }
+}
+
 /// Coupe (`coupee`) ou remet en marche la mission `id`, et le dit.
 fn dire_coupee(id: MissionId, coupee: bool) {
     let dossier = crate::socle::dossier_local();
     let fait = crate::agent::geste_dans(&dossier).and_then(|g| crate::agent::couper_dans(&dossier, id, coupee, &g));
+    dire_resultat(id, coupee, fait);
+}
+
+fn dire_resultat(id: MissionId, coupee: bool, fait: std::io::Result<bool>) {
     match fait {
-        Err(e) => trp!(
-            "  {ACCENT}✘{RESET} Rien n'a changé : {e}",
-            "  {ACCENT}✘{RESET} Nothing changed: {e}"
-        ),
+        Err(e) => afficher_aligne(&format!("  {ACCENT}✘{RESET} "), &e.to_string(), 4, ""),
         Ok(false) if coupee => trp!(
             "  Rien n'a changé : « {} » était déjà coupée.",
             "  Nothing changed: “{}” was already off.",
             nom(id)
         ),
         Ok(false) => trp!(
-            "  Rien n'a changé : « {} » était déjà en marche.",
-            "  Nothing changed: “{}” was already on.",
+            "  L'interrupteur de « {} » était déjà activé.",
+            "  The switch for “{}” was already enabled.",
             nom(id)
         ),
         Ok(true) if coupee => {
@@ -277,10 +351,15 @@ fn dire_coupee(id: MissionId, coupee: bool) {
             );
             afficher_aligne("    ", role(id), 4, GRIS);
         }
-        Ok(true) => trp!(
-            "  {VERT}✔{RESET} « {} » : en marche, dès son prochain tour.",
-            "  {VERT}✔{RESET} “{}”: on, from its next turn.",
-            nom(id)
+        Ok(true) => afficher_aligne(
+            &format!("  {VERT}✔{RESET} "),
+            &trf!(
+                "Interrupteur de « {} » activé. Son état dépend aussi de l'agent.",
+                "Switch enabled for “{}”. Its status also depends on the agent.",
+                nom(id)
+            ),
+            4,
+            "",
         ),
     }
 }
@@ -295,10 +374,12 @@ pub(crate) fn journal_et_revenir() {
 /// sous ce qui a été fait.
 pub(crate) fn menu() {
     loop {
-        afficher_missions(&sortie::vue_dans(&crate::socle::dossier_local()));
+        let dossier = crate::socle::dossier_local();
+        let ecran = Ecran::lire(&dossier);
+        afficher_lignes(&ecran.vue, Some(&ecran));
         let reponse = demander(tr!(
-            "\n  Numéro : couper cette mission, ou la remettre en marche ; « j » : le journal ; Entrée pour revenir : ",
-            "\n  Number: turn this mission off, or back on; “j”: the journal; Enter to go back: "
+            "\n  Numéro pour appliquer le choix indiqué, « j » pour le journal, Entrée pour revenir : ",
+            "\n  Number to apply the action shown, “j” for the journal, Enter to go back: "
         ));
         let reponse = reponse.trim();
         if reponse.is_empty() {
@@ -308,14 +389,10 @@ pub(crate) fn menu() {
             journal_et_revenir();
             continue;
         }
-        match reponse
-            .parse::<usize>()
-            .ok()
-            .and_then(|i| MissionId::TOUTES.get(i.checked_sub(1)?))
-        {
-            Some(&id) => {
-                let coupee = crate::agent::mission_coupee_dans(&crate::socle::dossier_local(), id);
-                dire_coupee(id, !coupee);
+        match reponse.parse::<usize>().ok().and_then(|i| ecran.mission(i)) {
+            Some(id) => {
+                let (couper, fait) = ecran.appliquer(&dossier, id);
+                dire_resultat(id, couper, fait);
             }
             None => trp!("  Rien n'a changé.", "  Nothing changed."),
         }
@@ -356,13 +433,109 @@ pub(crate) fn commande_mission(mission: &str, etat: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn fixer(dossier: &Path, id: MissionId, couper: bool) {
+        let g = crate::agent::geste_dans(dossier).unwrap();
+        assert!(crate::agent::couper_dans(dossier, id, couper, &g).unwrap());
+    }
+
+    #[test]
+    fn un_numero_suit_la_mission_affichee() {
+        let d = crate::essais::Jetable::nouveau("missions-ordre");
+        let mut ecran = Ecran::lire(&d);
+        ecran.vue.missions.swap(0, 1);
+        assert_eq!(ecran.mission(0), None);
+        assert_eq!(ecran.mission(usize::MAX), None);
+        assert_eq!(ecran.mission(1), Some(ecran.vue.missions[0].nom));
+        ecran.vue.missions.pop();
+        assert_eq!(ecran.mission(MissionId::TOUTES.len()), None);
+    }
+
+    #[test]
+    fn une_autre_fenetre_ne_fait_pas_inverser_le_geste() {
+        let id = MissionId::Releve;
+        for deja_coupee in [false, true] {
+            let d = crate::essais::Jetable::nouveau("missions-deux-fenetres");
+            if deja_coupee {
+                fixer(&d, id, true);
+            }
+            let ecran = Ecran::lire(&d);
+            assert_eq!(ecran.mission(3), Some(id));
+            fixer(&d, id, !deja_coupee);
+            let chemin = d.join(crate::agent::etat::AGENT);
+            let avant = std::fs::read(&chemin).unwrap();
+            let (couper, fait) = ecran.appliquer(&d, id);
+            assert_eq!(std::fs::read(&chemin).unwrap(), avant);
+            assert!(fait.is_err());
+            assert_eq!(couper, !deja_coupee);
+            assert_eq!(crate::agent::mission_coupee_dans(&d, id), !deja_coupee);
+        }
+    }
+
+    #[test]
+    fn un_agent_arrete_ne_masque_pas_un_changement_d_interrupteur() {
+        let d = crate::essais::Jetable::nouveau("missions-agent-coupe");
+        crate::sceau::ecrire_dans(&d, crate::autotest::reglage::REGLAGE, br#"{"v":1,"coupe":true}"#).unwrap();
+        let id = MissionId::Cache;
+        fixer(&d, MissionId::Releve, true);
+        let ecran = Ecran::lire(&d);
+        assert_eq!(ecran.vue.missions[1].pourquoi, Some(Pourquoi::AgentCoupe));
+        fixer(&d, id, true);
+        assert_eq!(Ecran::lire(&d).vue, ecran.vue);
+        let (_, fait) = ecran.appliquer(&d, id);
+        assert!(fait.is_err());
+        assert!(crate::agent::mission_coupee_dans(&d, id));
+    }
+
+    #[test]
+    fn le_menu_refuse_un_agent_qui_a_change_d_etat() {
+        let d = crate::essais::Jetable::nouveau("missions-etat");
+        let ecran = Ecran::lire(&d);
+        crate::sceau::ecrire_dans(&d, crate::autotest::reglage::REGLAGE, br#"{"v":1,"coupe":true}"#).unwrap();
+        let (_, fait) = ecran.appliquer(&d, MissionId::Cache);
+        assert!(fait.is_err());
+        assert!(!d.join(crate::agent::etat::AGENT).exists());
+    }
+
+    #[test]
+    fn le_choix_frais_ne_change_que_la_mission_voulue() {
+        let d = crate::essais::Jetable::nouveau("missions-choix");
+        let id = MissionId::Cache;
+        for couper in [true, false] {
+            let ecran = Ecran::lire(&d);
+            assert!(ecran.action(id).contains(if couper { "couper" } else { "activer" }));
+            let (cible, fait) = ecran.appliquer(&d, ecran.mission(2).unwrap());
+            assert!(fait.unwrap());
+            assert_eq!(cible, couper);
+            for autre in MissionId::TOUTES {
+                assert_eq!(crate::agent::mission_coupee_dans(&d, autre), autre == id && couper);
+            }
+        }
+    }
+
+    #[test]
+    fn seul_un_choix_frais_peut_reparer_des_interrupteurs_douteux() {
+        let d = crate::essais::Jetable::nouveau("missions-doute");
+        let ecran = Ecran::lire(&d);
+        let id = MissionId::Cache;
+        crate::sceau::ecrire_dans(&d, fichiers::AGENT, br#"{"inconnu":true}"#).unwrap();
+        let avant = std::fs::read(d.join(fichiers::AGENT)).unwrap();
+        assert!(ecran.appliquer(&d, id).1.is_err());
+        assert_eq!(std::fs::read(d.join(fichiers::AGENT)).unwrap(), avant);
+        let frais = Ecran::lire(&d);
+        assert_eq!(frais.vue.interrupteurs, Fichier::Douteux);
+        assert!(frais.action(id).contains("activer"));
+        let (couper, fait) = frais.appliquer(&d, id);
+        assert!(!couper && fait.unwrap());
+        assert!(!crate::agent::mission_coupee_dans(&d, id));
+        assert!(crate::agent::mission_coupee_dans(&d, MissionId::Releve));
+    }
+
     /// Chaque mission a son mot, et chaque mot sa mission.
     #[test]
     fn chaque_mission_a_son_mot() {
-        for (id, mot) in MissionId::TOUTES
-            .into_iter()
-            .zip(["reglage", "cache", "releve", "corrections"])
-        {
+        let mots = ["reglage", "cache", "releve", "corrections"];
+        assert_eq!(MissionId::TOUTES.len(), mots.len());
+        for (id, mot) in MissionId::TOUTES.into_iter().zip(mots) {
             assert_eq!(mission_du_mot(mot), Some(id));
         }
         assert_eq!(mission_du_mot("detection"), None);
