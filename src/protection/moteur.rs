@@ -80,6 +80,11 @@ pub(crate) fn raison(r: &Raison) -> String {
         Raison::Illisible(quoi) => trf!("structure illisible ({quoi})", "unreadable structure ({quoi})"),
         Raison::Methode(m) => trf!("méthode de compression {m} non lue", "compression method {m} not read"),
         Raison::TropGros => tr!("trop gros", "too large").into(),
+        Raison::LimiteEntropiePe => tr!(
+            "limite de calcul de l'entropie des sections PE atteinte",
+            "PE section entropy calculation limit reached"
+        )
+        .into(),
         Raison::Profondeur => tr!("trop d'archives imbriquées", "too many nested archives").into(),
         Raison::TropDeParties => tr!("trop de parties", "too many parts").into(),
         Raison::Production => tr!("trop d'octets décompressés", "too many decompressed bytes").into(),
@@ -1685,6 +1690,7 @@ mod tests {
             Raison::Illisible("en-tête"),
             Raison::Methode(14),
             Raison::TropGros,
+            Raison::LimiteEntropiePe,
             Raison::Profondeur,
             Raison::TropDeParties,
             Raison::Production,

@@ -499,10 +499,46 @@ fn raccourci_elf_macho_et_scripts() {
 }
 
 #[test]
+fn texte_utf16_coupe_et_limite_restent_distincts() {
+    for octets in [&[0xff, 0xfe, b'A', 0, 1], &[0xfe, 0xff, 0, b'A', 1]] {
+        let a = analyse(octets, "lettre.txt");
+        assert_eq!(a.parties.len(), 2);
+        for p in &a.parties {
+            assert_eq!(p.manques, [Raison::Tronque]);
+            let nom = || crate::protection::moteur::raison(&p.manques[0]);
+            assert_eq!(crate::langue::en_francais(nom), "coupé");
+            assert_eq!(crate::langue::en_anglais(nom), "truncated");
+        }
+    }
+    let bornes = Bornes {
+        texte: 1,
+        ..Bornes::default()
+    };
+    let a = avec_visites(&[0xff, 0xfe, b'A', 0, b'B', 0], "lettre.txt", &bornes);
+    assert_eq!(a.parties.len(), 2);
+    for p in &a.parties {
+        assert_eq!(p.manques, [Raison::TropGros]);
+        let nom = || crate::protection::moteur::raison(&p.manques[0]);
+        assert_eq!(crate::langue::en_francais(nom), "trop gros");
+        assert_eq!(crate::langue::en_anglais(nom), "too large");
+    }
+}
+
+#[test]
 fn les_mesures_pe_manquantes_sont_dites() {
     let v = crate::pe::essais::pe_sections_chevauchantes();
     let a = analyse(&v, "sections.exe");
-    assert_eq!(a.parties[0].manques, [Raison::Illisible("entropie des sections PE")]);
+    assert_eq!(a.parties[0].manques.len(), 1);
+    let nom = || crate::protection::moteur::raison(&a.parties[0].manques[0]);
+    assert_eq!(
+        crate::langue::en_francais(nom),
+        "limite de calcul de l'entropie des sections PE atteinte"
+    );
+    assert_eq!(
+        crate::langue::en_anglais(nom),
+        "PE section entropy calculation limit reached"
+    );
+    assert_eq!(a.parties[0].manques, [Raison::LimiteEntropiePe]);
     assert!(!a.entierement_lue());
 }
 

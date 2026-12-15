@@ -498,7 +498,7 @@ impl Etat<'_> {
                         entropie,
                     },
                 ),
-                None => self.manque(i, Raison::Illisible("entropie des sections PE")),
+                None => self.manque(i, Raison::LimiteEntropiePe),
                 Some(_) => {}
             }
         }
@@ -1430,13 +1430,17 @@ impl Etat<'_> {
                 lignes: t.lignes,
             },
         );
-        // Au-delà de la limite, rien ne dit que c'est encore du texte.
-        if t.tronque {
-            self.manque(i, Raison::TropGros);
+        // Le texte d'origine et sa représentation décodée partagent la même cause.
+        let coupure = t.coupure.map(|c| match c {
+            texte::Coupure::Limite => Raison::TropGros,
+            texte::Coupure::UniteIncomplete => Raison::Tronque,
+        });
+        if let Some(r) = &coupure {
+            self.manque(i, r.clone());
         }
         // L'UTF-16 décodé : ce que liront les motifs écrits en ASCII.
         if t.encodage.utf16() {
-            let manques = if t.tronque { vec![Raison::TropGros] } else { Vec::new() };
+            let manques = coupure.into_iter().collect();
             match self.budget() {
                 Ok(limite) if t.contenu.len() > limite => {
                     self.manque(i, self.raison_de_limite(limite));
