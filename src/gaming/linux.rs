@@ -101,9 +101,90 @@ fn composant(
     ))
 }
 
-/// Dépôt multilib d'Arch (paquets 32 bits) : section `[multilib]` présente et non commentée.
-fn multilib_actif(pacman_conf: &str) -> bool {
-    pacman_conf.lines().any(|l| l.trim() == "[multilib]")
+/// Une lecture incertaine ne doit proposer aucune commande, même si la ligne est cochée à la main.
+fn inconnu(titre: &'static str, raison: &'static str) -> Element {
+    let mut el = element(titre, raison, None, vec![]);
+    el.deconseille = Some(tr!("Aucun changement proposé.", "No change offered."));
+    el
+}
+
+/// Numéro de l'en-tête et état du dépôt. Une seule section, sans directive active qui changerait de dépôt.
+/// raccourci : pour activer un modèle personnalisé, il faudra en reconnaître et en vérifier les directives.
+fn section_multilib(conf: &str) -> Option<(usize, bool)> {
+    fn commentaire(ligne: &str) -> Option<&str> {
+        ligne.strip_prefix('#').map(|l| l.trim_start_matches([' ', '\t']))
+    }
+    // lines() retire aussi le retour de chariot, alors que sed le garderait.
+    if conf.contains(['\r', '\0']) {
+        return None;
+    }
+    let mut sections = conf.lines().enumerate().filter(|(_, ligne)| {
+        ligne
+            .trim_start_matches(['#', ' ', '\t'])
+            .split('#')
+            .next()
+            .is_some_and(|s| s.trim() == "[multilib]")
+    });
+    let (i, entete) = sections.next()?;
+    if sections.next().is_some() {
+        return None;
+    }
+    let ligne = i.checked_add(1)?;
+    let mut suite = conf.lines().skip(ligne);
+    if entete.trim() == "[multilib]" {
+        let present = suite.map(str::trim).take_while(|l| !l.starts_with('[')).any(|l| {
+            l.split('#')
+                .next()
+                .and_then(|directive| directive.split_once('='))
+                .is_some_and(|(cle, valeur)| matches!(cle.trim(), "Include" | "Server") && !valeur.trim().is_empty())
+        });
+        return present.then_some((ligne, true));
+    }
+    if commentaire(entete) != Some("[multilib]")
+        || commentaire(suite.next()?) != Some("Include = /etc/pacman.d/mirrorlist")
+        || suite
+            .map(str::trim)
+            .take_while(|l| !l.starts_with('['))
+            .any(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        return None;
+    }
+    Some((ligne, false))
+}
+
+fn multilib(conf: Option<&str>, omarchy: bool) -> Element {
+    let titre = tr!(
+        "Dépôt multilib (paquets 32 bits)",
+        "multilib repository (32-bit packages)"
+    );
+    let Some((ligne, actif)) = conf.and_then(section_multilib) else {
+        return inconnu(
+            titre,
+            tr!(
+                "État inconnu. Vérifiez la section [multilib] dans /etc/pacman.conf.",
+                "Unknown state. Check the [multilib] section in /etc/pacman.conf."
+            ),
+        );
+    };
+    // N ne joint que la ligne suivante. Revérifier les deux lignes ensemble au moment d'écrire :
+    // même si le fichier a changé depuis la lecture, aucune autre section ne peut être décommentée.
+    let paire = r"^#[[:blank:]]*\[multilib\]\n#[[:blank:]]*Include = /etc/pacman\.d/mirrorlist$";
+    let activer = format!(
+        r"sudo sed -i '{ligne}{{N;s|{paire}|[multilib]\nInclude = /etc/pacman.d/mirrorlist|;}}' /etc/pacman.conf && grep -Fxq '[multilib]' /etc/pacman.conf"
+    );
+    element(
+        titre,
+        tr!(
+            "Steam et la plupart des jeux Windows ont besoin des bibliothèques 32 bits. Le système se met à jour en même temps, comme Arch le demande.",
+            "Steam and most Windows games need the 32-bit libraries. The system is updated at the same time, as Arch requires."
+        ),
+        Some(actif),
+        vec![
+            activer,
+            // Relire la base sans mettre à jour les paquets laisserait Arch dans un état partiellement mis à jour.
+            if omarchy { "omarchy update" } else { "sudo pacman -Syu" }.into(),
+        ],
+    )
 }
 
 fn composants(gestion: Paquets) -> Vec<Element> {
@@ -113,24 +194,9 @@ fn composants(gestion: Paquets) -> Vec<Element> {
     let mut l = Vec::new();
     // Paquets 32 bits : Steam et la plupart des jeux en ont besoin.
     match gestion {
-        Paquets::Pacman => l.push(element(
-            tr!(
-                "Dépôt multilib (paquets 32 bits)",
-                "multilib repository (32-bit packages)"
-            ),
-            tr!(
-                "Steam et la plupart des jeux Windows ont besoin des bibliothèques 32 bits. Le système se met à jour en même temps, comme Arch le demande.",
-                "Steam and most Windows games need the 32-bit libraries. The system is updated at the same time, as Arch requires."
-            ),
-            Some(multilib_actif(
-                &std::fs::read_to_string("/etc/pacman.conf").unwrap_or_default(),
-            )),
-            vec![
-                r"sudo sed -i '/^#\[multilib\]/,/^#Include/ s/^#//' /etc/pacman.conf".into(),
-                // « pacman -Sy » seul, suivi des installations, ferait une mise à jour partielle : des paquets neufs sur
-                // des bibliothèques anciennes, ce qu'Arch interdit. La base relue s'accompagne de la mise à jour.
-                if crate::machine::linux::omarchy() { "omarchy update" } else { "sudo pacman -Syu" }.into(),
-            ],
+        Paquets::Pacman => l.push(multilib(
+            std::fs::read_to_string("/etc/pacman.conf").ok().as_deref(),
+            crate::machine::linux::omarchy(),
         )),
         Paquets::Apt => l.push(element(
             tr!(
@@ -144,8 +210,11 @@ fn composants(gestion: Paquets) -> Vec<Element> {
             // /var/lib/dpkg/arch tient la liste des architectures ; dpkg en secours, quand le fichier manque.
             Some(natif::architectures_dpkg().map_or_else(
                 || {
-                    crate::commande::lancer(crate::commande::par_le_systeme("dpkg").arg("--print-foreign-architectures"), 10)
-                        .is_some_and(|r| r.sortie.contains("i386"))
+                    crate::commande::lancer(
+                        crate::commande::par_le_systeme("dpkg").arg("--print-foreign-architectures"),
+                        10,
+                    )
+                    .is_some_and(|r| r.sortie.contains("i386"))
                 },
                 |a| a.iter().any(|x| x == "i386"),
             )),
@@ -407,34 +476,42 @@ pub(super) fn convertir(nom: &str, v: Option<&str>) -> Option<(Geste, Option<Str
     Some((geste, v.map(str::to_string)))
 }
 
-fn reglages() -> Vec<Element> {
-    let mut l = Vec::new();
+fn limite_memoire(texte: Option<&str>) -> Element {
     // vm.max_map_count : certains jeux récents (Hogwarts Legacy, Starfield, CS2…) plantent sous la valeur de SteamOS.
-    let actuel: u64 = crate::socle::lire_texte("/proc/sys/vm/max_map_count")
-        .ok()
-        .and_then(|t| t.trim().parse().ok())
-        .unwrap_or(0);
-    l.push(
-        element(
-            trf!(
-                "vm.max_map_count (actuel : {actuel})",
-                "vm.max_map_count (current: {actuel})"
-            ),
+    let Some(actuel) = texte.and_then(|t| t.trim().parse::<i32>().ok()).filter(|&n| n > 0) else {
+        return inconnu(
+            "vm.max_map_count",
             tr!(
-                "Certains jeux récents plantent si cette limite de mémoire est basse ; SteamOS utilise 2147483642.",
-                "Some recent games crash if this memory limit is low; SteamOS uses 2147483642."
+                "Limite de mémoire inconnue. Vérifiez /proc/sys/vm/max_map_count.",
+                "Unknown memory limit. Check /proc/sys/vm/max_map_count."
             ),
-            Some(actuel >= 1_048_576),
-            vec![
-                format!("echo 'vm.max_map_count = 2147483642' | sudo tee {SYSCTL_JEUX} >/dev/null"),
-                format!("sudo sysctl -p {SYSCTL_JEUX} >/dev/null"),
-            ],
-        )
-        .annulable(
-            "max_map_count",
-            vec![Geste::fichier(SYSCTL_JEUX), Geste::sysctl("vm.max_map_count")],
+        );
+    };
+    element(
+        trf!(
+            "vm.max_map_count (actuel : {actuel})",
+            "vm.max_map_count (current: {actuel})"
         ),
-    );
+        tr!(
+            "Certains jeux récents plantent si cette limite de mémoire est basse ; SteamOS utilise 2147483642.",
+            "Some recent games crash if this memory limit is low; SteamOS uses 2147483642."
+        ),
+        Some(actuel >= 1_048_576),
+        vec![
+            format!("echo 'vm.max_map_count = 2147483642' | sudo tee {SYSCTL_JEUX} >/dev/null"),
+            format!("sudo sysctl -p {SYSCTL_JEUX} >/dev/null"),
+        ],
+    )
+    .annulable(
+        "max_map_count",
+        vec![Geste::fichier(SYSCTL_JEUX), Geste::sysctl("vm.max_map_count")],
+    )
+}
+
+fn reglages() -> Vec<Element> {
+    let mut l = vec![limite_memoire(
+        crate::socle::lire_texte("/proc/sys/vm/max_map_count").ok().as_deref(),
+    )];
     // ntsync : synchronisation de Wine/Proton faite par le noyau (Linux 6.14 et plus), plus rapide.
     let module_present = module_existe("ntsync").unwrap_or_else(|| reussit("modinfo", &["ntsync"]));
     if module_present || Path::new("/dev/ntsync").exists() {
@@ -603,12 +680,90 @@ mod tests {
     }
 
     #[test]
+    fn multilib_ne_touche_que_ses_deux_lignes() {
+        let dossier = crate::essais::Jetable::nouveau("multilib");
+        let chemin = dossier.join("pacman.conf");
+        let suite = "#[autre]\n#Include = fictif\n";
+        for espace in ["", " ", "\t"] {
+            let conf = format!("[core]\n#[multilib]\n#{espace}Include = /etc/pacman.d/mirrorlist\n{suite}");
+            let el = multilib(Some(&conf), false);
+            assert_eq!(el.fait, Some(false));
+            assert_eq!(el.commandes[1], "sudo pacman -Syu");
+            // Exécute seulement le programme de sed sur une copie jetable, sans droits.
+            let script = el.commandes[0]
+                .strip_prefix("sudo sed -i '")
+                .unwrap()
+                .split_once("' /etc/pacman.conf")
+                .unwrap()
+                .0;
+            let appliquer = |texte: &str| {
+                std::fs::write(&chemin, texte).unwrap();
+                let mut sed = crate::commande::par_le_systeme("sed");
+                let sortie = crate::commande::lancer(sed.args(["-i", script]).arg(&chemin), 5).unwrap();
+                assert_eq!(sortie.code, Some(0), "{}", sortie.erreurs);
+                std::fs::read_to_string(&chemin).unwrap()
+            };
+            assert_eq!(
+                appliquer(&conf),
+                format!("[core]\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n{suite}")
+            );
+            // Entre la présentation et la confirmation, l'une des deux lignes a changé.
+            for change in [conf.replace("multilib", "tiers"), conf.replace("mirrorlist", "autre")] {
+                assert_eq!(appliquer(&change), change);
+            }
+        }
+    }
+
+    #[test]
+    fn multilib_ambigu_ou_illisible_ne_propose_aucune_ecriture() {
+        let standard = "#[multilib]\n#Include = /etc/pacman.d/mirrorlist\n";
+        let double = standard.repeat(2);
+        for texte in [
+            None,
+            Some(""),
+            Some("#[multilib]\n#[autre]\n#Include = fictif\n"),
+            Some("#[multilib]\n#Include = /autre\n"),
+            Some(double.as_str()),
+            Some("#[multilib]\r\n#Include = /etc/pacman.d/mirrorlist\r\n"),
+            Some("[multilib]\nInclude = # sans chemin\n"),
+            Some("[multilib]\n#Include = /etc/pacman.d/mirrorlist\n"),
+            Some("#[multilib]\n#Include = /etc/pacman.d/mirrorlist\nServer = autre\n"),
+            Some("[multilib]\nInclude = autre\n#[multilib]\n#Include = /etc/pacman.d/mirrorlist\n"),
+        ] {
+            let el = multilib(texte, true);
+            assert_eq!(el.fait, None, "{texte:?}");
+            assert_eq!(el.commandes, Vec::<String>::new(), "{texte:?}");
+            assert!(!super::super::case(&el).recommandee);
+            super::super::tests::tient_dans_la_liste(&[el]);
+        }
+        let el = multilib(Some(standard), true);
+        assert_eq!(el.commandes[1], "omarchy update");
+        assert!(super::super::case(&el).recommandee);
+    }
+
+    #[test]
+    fn limite_illisible_sans_zero_invente() {
+        for texte in [None, Some(""), Some("inconnu\n"), Some("0")] {
+            let el = limite_memoire(texte);
+            assert_eq!(el.fait, None);
+            assert!(!el.titre.contains('0'));
+            assert_eq!(el.commandes, Vec::<String>::new(), "{texte:?}");
+            assert!(!super::super::case(&el).recommandee);
+            super::super::tests::tient_dans_la_liste(&[el]);
+        }
+        let basse = limite_memoire(Some("65530\n"));
+        assert_eq!(basse.fait, Some(false));
+        assert!(super::super::case(&basse).recommandee && basse.titre.contains("65530"));
+        assert_eq!(limite_memoire(Some("1048576")).fait, Some(true));
+    }
+
+    #[test]
     fn depot_multilib() {
-        assert!(multilib_actif(
-            "[core]\nInclude = x\n\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n"
-        ));
-        assert!(!multilib_actif(
-            "[core]\n#[multilib]\n#Include = /etc/pacman.d/mirrorlist\n"
-        ));
+        let conf = "[core]\nInclude = x\n\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n";
+        let actif = multilib(Some(conf), false);
+        assert_eq!(actif.fait, Some(true));
+        assert!(super::super::case(&actif).fixe);
+        let inactif = "[core]\n#[multilib]\n#Include = /etc/pacman.d/mirrorlist\n";
+        assert_eq!(multilib(Some(inactif), false).fait, Some(false));
     }
 }
