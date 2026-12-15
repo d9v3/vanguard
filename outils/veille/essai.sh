@@ -1727,14 +1727,23 @@ n=$(appels)
 : >"$BANC/notifications.log"
 nuit 2027-01-21
 CR=$R/nuits/2027-01-21/flotte-comptes.txt
-attendu 'jq -e "[.etapes[] | select(.nom == \"envois\" or .nom == \"flotte\") | .etat] == [\"echec\", \"ok\"]" "$R/2027-01-21.json" >/dev/null' \
-  "envois en échec, flotte lit quand même ce qui est relevé"
+attendu 'jq -e "[.etapes[] | select(.nom == \"envois\" or .nom == \"flotte\") | .etat] == [\"echec\", \"echec\"]" "$R/2027-01-21.json" >/dev/null' \
+  "réponse illisible : relève en échec et flotte incomplète"
+attendu '[[ $(compte acceptes) = 2 ]]' "les deux bons lots restent comptés"
+attendu '[[ ! -e $R/nuits/2027-01-21/flotte-signaux.json ]] &&
+  jq -e "((.flotte.signaux // []) | length == 0) and ([.alertes[] | select(.type == \"flotte\")] | length == 0)" "$R/2027-01-21.json" >/dev/null' \
+  "aucun signal ni alerte de flotte sur une lecture incomplète"
 attendu '(($(compte illisibles) == 1))' "la réponse illisible comptée"
 attendu '! grep -rqaE "MARQUEUR-A8|FAUXjeton|ZZZ-ZZZ-999|outil-invente" "$R" $BANC/claude-*.args "$BANC/notifications.log" 2>/dev/null' \
   "ni la séquence de terminal ni le reste de la réponse hors de la quarantaine"
 attendu '(($(appels) == n))' "aucune correction par l'IA pour un relais qui répond mal"
 
 echo "Signaux de la flotte : six sources dans trois /16, un faux positif en ticket, jamais à l'IA"
+# Autre scénario, sans la réponse illisible du 21. Garder la première quarantaine intacte.
+incomplets=$VANGUARD_VEILLE_RETOURS
+VANGUARD_VEILLE_RETOURS=$BANC/retours-complets
+mkdir -m 700 -- "$VANGUARD_VEILLE_RETOURS" "$VANGUARD_VEILLE_RETOURS/envois" || exit 1
+cp -p -- "$incomplets/envois/2027-01-20.jsonl" "$VANGUARD_VEILLE_RETOURS/envois/" || exit 1
 # Lots sans identifiant d'installation (le P1 ne s'applique pas) : chaque règle du lot complet se dit à problème,
 # non vérifiée, refusée… sur toutes les sources, de quoi faire un faux positif probable et d'autres signaux.
 SOURCES=() LARGES=()
@@ -1749,6 +1758,9 @@ nuit 2027-01-22
 # shellcheck disable=SC2034 # lue par une condition entre apostrophes, évaluée plus bas
 T=$VANGUARD_VEILLE_RETOURS/tickets
 CR=$R/nuits/2027-01-22/flotte-comptes.txt
+attendu '[[ -s $incomplets/envois/2027-01-21.jsonl && $(compte illisibles) = 0 ]] &&
+  jq -e "[.etapes[] | select(.nom == \"envois\" or .nom == \"flotte\") | .etat] == [\"ok\", \"ok\"]" "$R/2027-01-22.json" >/dev/null' \
+  "première quarantaine gardée, seconde lecture complète"
 attendu '(($(compte acceptes) == 8))' "six lots acceptés de plus (les comptes portent sur les envois gardés)"
 attendu 'ls "$T"/2027-01-22-faux-positif-*.md >/dev/null 2>&1' "faux positif probable : un ticket dans retours/tickets"
 attendu 'jq -e "[.flotte.signaux[] | select(.signal == \"faux-positif\")] | length > 0 and all(.ia == false)" "$R/2027-01-22.json" >/dev/null' \
