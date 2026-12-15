@@ -704,7 +704,7 @@ impl Table {
 pub(crate) enum Refus {
     /// Le connecteur n'existe pas ici (EPROTONOSUPPORT) : noyau sans CONFIG_PROC_EVENTS, ou espace réseau à part.
     Absent,
-    /// Le noyau refuse sans droits (EPERM).
+    /// Le noyau refuse cet accès sans droits.
     Interdit,
     /// Aucun accusé de notre abonnement en 2 secondes, sans débordement : le noyau ne nous a pas pris.
     SansAccuse,
@@ -734,8 +734,8 @@ impl Refus {
             )
             .to_string(),
             Refus::Interdit => tr!(
-                "Le noyau refuse l'abonnement au connecteur de processus sans droits (EPERM) : rien n'est installé ; Vanguard ne le demandera pas en root.",
-                "The kernel refuses the process connector subscription without rights (EPERM): nothing is installed; Vanguard will not ask for it as root."
+                "Le noyau refuse l'abonnement au connecteur de processus sans droits : rien n'est installé ; Vanguard ne le demandera pas en root.",
+                "The kernel refuses the process connector subscription without rights: nothing is installed; Vanguard will not ask for it as root."
             )
             .to_string(),
             Refus::SansAccuse => tr!(
@@ -933,22 +933,78 @@ fn recevoir(prise: &Prise, tampon: &mut [u8]) -> Recu {
 
 /// Attend qu'une des prises ait quelque chose à lire, `ms` millisecondes au plus ; rend, pour chacune, si elle a de
 /// quoi lire (ou une erreur, un débordement par exemple, que recv dira).
-fn attendre(prises: &[&Prise], ms: i32) -> Vec<bool> {
+fn attendre(prises: &[&Prise], ms: i32) -> Result<Vec<bool>, i32> {
+    let debut = Instant::now();
+    attendre_par(
+        prises.iter().map(|p| p.0),
+        ms,
+        || debut.elapsed(),
+        arret_demande,
+        |attentes, delai| {
+            let nombre = libc::nfds_t::try_from(attentes.len()).map_err(|_| libc::EOVERFLOW)?;
+            // SAFETY: poll lit et écrit les `nombre` structures de la tranche, vivante pendant l'appel.
+            let r = unsafe { libc::poll(attentes.as_mut_ptr(), nombre, delai) };
+            resultat_attente(r, errno)
+        },
+    )
+}
+
+fn resultat_attente(r: i32, cause: impl FnOnce() -> i32) -> Result<i32, i32> {
+    if r < 0 { Err(cause()) } else { Ok(r) }
+}
+
+/// Une interruption n'allonge pas l'attente. Un ordre d'arrêt rend aussitôt la main à la boucle.
+fn attendre_par(
+    prises: impl IntoIterator<Item = i32>,
+    ms: i32,
+    mut ecoule: impl FnMut() -> Duration,
+    arret: impl Fn() -> bool,
+    mut interroger: impl FnMut(&mut [libc::pollfd], i32) -> Result<i32, i32>,
+) -> Result<Vec<bool>, i32> {
     let mut attentes: Vec<libc::pollfd> = prises
-        .iter()
-        .map(|p| libc::pollfd {
-            fd: p.0,
+        .into_iter()
+        .map(|fd| libc::pollfd {
+            fd,
             events: libc::POLLIN,
             revents: 0,
         })
         .collect();
-    let nombre = libc::nfds_t::try_from(attentes.len()).unwrap_or(0);
-    // SAFETY: poll lit et écrit `nombre` structures du vecteur, à nous et vivant pendant l'appel.
-    let r = unsafe { libc::poll(attentes.as_mut_ptr(), nombre, ms) };
-    attentes
-        .iter()
-        .map(|a| r > 0 && a.revents & (libc::POLLIN | libc::POLLERR) != 0)
-        .collect()
+    let mut reste = ms;
+    loop {
+        match interroger(&mut attentes, reste) {
+            Err(libc::EINTR) => {
+                if arret() {
+                    return Ok(vec![false; attentes.len()]);
+                }
+                let passe = i32::try_from(ecoule().as_millis()).unwrap_or(i32::MAX);
+                reste = ms.saturating_sub(passe);
+                if reste <= 0 {
+                    return Ok(vec![false; attentes.len()]);
+                }
+                for p in &mut attentes {
+                    p.revents = 0;
+                }
+            }
+            Err(e) => return Err(e),
+            Ok(0) => return Ok(vec![false; attentes.len()]),
+            Ok(_) => {
+                return attentes
+                    .iter()
+                    .map(|p| {
+                        if p.revents & libc::POLLNVAL != 0 {
+                            Err(libc::EBADF)
+                        } else if p.revents & libc::POLLIN != 0 {
+                            Ok(true)
+                        } else if p.revents & libc::POLLHUP != 0 {
+                            Err(libc::EPIPE)
+                        } else {
+                            Ok(p.revents & libc::POLLERR != 0)
+                        }
+                    })
+                    .collect();
+            }
+        }
+    }
 }
 
 /// Demandé par SIGTERM (systemctl stop) ou SIGINT : le service finit son tour, se désabonne et sort.
@@ -1051,7 +1107,7 @@ fn ouvrir_connecteur() -> Result<Abonnement, Refus> {
         && !arret_demande()
     {
         let ms = i32::try_from(reste.as_millis()).unwrap_or(100).clamp(1, 100);
-        if attendre(&[&abonnement.0], ms).first() != Some(&true) {
+        if attendre(&[&abonnement.0], ms).map_err(Refus::Erreur)?.first() != Some(&true) {
             continue;
         }
         while Instant::now() < limite && !arret_demande() {
@@ -1271,7 +1327,7 @@ impl Veilleur {
         let pretes = match &self.prises {
             Ok(p) => attendre(&[&self.connecteur.0, p], ms),
             Err(_) => attendre(&[&self.connecteur.0], ms),
-        };
+        }?;
         let mut vus = Vec::new();
         a_tour_de_role(&pretes, MESSAGES_PAR_TOUR, DUREE_DE_TOUR, &arret_demande, |i| {
             if i == 0 {
@@ -6251,6 +6307,101 @@ mod tests {
             Err(libc::EIO)
         );
         assert!(MESSAGES_PAR_TOUR > 0 && DUREE_DE_TOUR < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn attente_en_erreur_ne_vaut_pas_delai() {
+        let interroger = |erreur| attendre_par([12, 13], 40, || Duration::ZERO, || false, |_, _| Err(erreur));
+        assert_eq!(interroger(libc::EIO), Err(libc::EIO));
+        assert_eq!(interroger(libc::ENOMEM), Err(libc::ENOMEM));
+        let refus = interroger(libc::EACCES).map_err(Refus::Erreur).unwrap_err();
+        assert_eq!(refus.sortie(), 1);
+        assert_ne!(refus, Refus::SansAccuse);
+    }
+
+    #[test]
+    fn attente_interrompue_garde_le_delai_restant() {
+        let mut temps = [27, 65].into_iter();
+        let mut demandes = Vec::new();
+        let resultat = attendre_par(
+            [82, 83],
+            100,
+            || Duration::from_millis(temps.next().unwrap()),
+            || false,
+            |prises, ms| {
+                demandes.push(ms);
+                assert!(prises.iter().all(|p| p.revents == 0));
+                if demandes.len() < 3 {
+                    prises[0].revents = libc::POLLIN;
+                    return Err(libc::EINTR);
+                }
+                assert_eq!(prises[1].fd, 83);
+                prises[1].revents = libc::POLLIN;
+                Ok(1)
+            },
+        );
+        assert_eq!(demandes, [100, 73, 35]);
+        assert_eq!(resultat, Ok(vec![false, true]));
+    }
+
+    #[test]
+    fn attente_delai_nul_arret_et_evenements() {
+        for (ms, arret, ecoule) in [(0, false, 0), (40, true, 0), (40, false, 40), (40, false, 70)] {
+            let mut appels = 0;
+            assert_eq!(
+                attendre_par(
+                    [43],
+                    ms,
+                    || Duration::from_millis(ecoule),
+                    || arret,
+                    |_, _| {
+                        appels += 1;
+                        assert_eq!(appels, 1);
+                        Err(libc::EINTR)
+                    }
+                ),
+                Ok(vec![false])
+            );
+        }
+        let pret = |evenement, nombre| {
+            attendre_par(
+                [42],
+                0,
+                || Duration::ZERO,
+                || false,
+                |p, ms| {
+                    assert_eq!(ms, 0);
+                    p[0].revents = evenement;
+                    Ok(nombre)
+                },
+            )
+        };
+        assert_eq!(pret(0, 0), Ok(vec![false]));
+        assert_eq!(pret(libc::POLLIN, 1), Ok(vec![true]));
+        assert_eq!(pret(libc::POLLERR, 1), Ok(vec![true]));
+        assert_eq!(pret(libc::POLLIN | libc::POLLHUP, 1), Ok(vec![true]));
+        assert_eq!(pret(libc::POLLNVAL, 1), Err(libc::EBADF));
+        assert_eq!(pret(libc::POLLHUP, 1), Err(libc::EPIPE));
+        assert_eq!(pret(libc::POLLHUP | libc::POLLERR, 1), Err(libc::EPIPE));
+    }
+
+    #[test]
+    fn attente_sur_une_vraie_paire_locale() {
+        use std::io::Write;
+        use std::os::fd::IntoRawFd;
+        use std::os::unix::net::UnixStream;
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let prise = Prise(a.into_raw_fd());
+        assert_eq!(attendre(&[&prise], 0), Ok(vec![false]));
+        b.write_all(b"x").unwrap();
+        assert_eq!(attendre(&[&prise], 100), Ok(vec![true]));
+    }
+
+    #[test]
+    fn attente_retour_negatif_lit_la_cause() {
+        assert_eq!(resultat_attente(-1, || libc::EIO), Err(libc::EIO));
+        assert_eq!(resultat_attente(0, || panic!("pas d'erreur")), Ok(0));
+        assert_eq!(resultat_attente(1, || panic!("pas d'erreur")), Ok(1));
     }
 
     #[test]
