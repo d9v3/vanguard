@@ -139,13 +139,34 @@ mod linux {
     /// personne n'écoute) est remplacée ; une prise où quelqu'un écoute encore ne l'est que si `remplacer` : sinon
     /// une fenêtre ouverte à la main retirerait la prise de celle qui marche, qui ne serait plus jamais ramenée.
     pub(crate) fn preparer_dans(chemin: &std::path::Path, remplacer: bool) {
-        if !remplacer && systeme::quelqu_un_ecoute(chemin) {
-            return;
-        }
-        let _ = std::fs::remove_file(chemin);
-        if let Ok(prise) = UnixListener::bind(chemin) {
+        if let Some(prise) = prendre(chemin, remplacer) {
             *PRISE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(prise);
         }
+    }
+
+    fn prendre(chemin: &std::path::Path, remplacer: bool) -> Option<UnixListener> {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+        // Le lanceur tient déjà son verrou de session. Ce verrou bref sur le dossier privé de Vanguard
+        // coordonne aussi les fenêtres lancées à la main, sans les faire attendre ni créer de fichier.
+        let dossier = std::fs::File::open(chemin.parent()?).ok()?;
+        dossier.try_lock().ok()?;
+        match UnixListener::bind(chemin) {
+            Ok(prise) => return Some(prise),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
+            Err(_) => return None,
+        }
+        // Ne jamais suivre un lien ni retirer un fichier ordinaire, même sur demande de remplacement.
+        let identite = || {
+            let m = std::fs::symlink_metadata(chemin).ok()?;
+            m.file_type().is_socket().then_some((m.dev(), m.ino()))
+        };
+        let ancienne = identite()?;
+        if (!remplacer && systeme::quelqu_un_ecoute(chemin)) || identite()? != ancienne {
+            return None;
+        }
+        std::fs::remove_file(chemin).ok()?;
+        UnixListener::bind(chemin).ok()
     }
 
     /// Lance le fil d'écoute, si la prise est prête : juste après le bac à sable, pour que la prise réponde dès
@@ -425,6 +446,72 @@ mod linux {
 
         /// Les essais qui passent par `PRISE` (une seule pour le processus) passent un à un.
         static SERIE: Mutex<()> = Mutex::new(());
+
+        #[test]
+        fn les_preparations_simultanees_laissent_une_seule_prise() {
+            let d = dossier("ensemble");
+            let chemin = d.join("p.prise");
+            let depart = std::sync::Barrier::new(8);
+            let prises = std::thread::scope(|s| {
+                let fils: Vec<_> = (0..8)
+                    .map(|_| {
+                        s.spawn(|| {
+                            depart.wait();
+                            prendre(&chemin, false)
+                        })
+                    })
+                    .collect();
+                fils.into_iter().filter_map(|f| f.join().unwrap()).collect::<Vec<_>>()
+            });
+            assert_eq!(prises.len(), 1);
+            let _client = UnixStream::connect(&chemin).unwrap();
+            let prise = prises.first().unwrap();
+            prise.set_nonblocking(true).unwrap();
+            assert!(prise.accept().is_ok());
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+
+        #[test]
+        fn le_remplacement_preserve_les_fichiers_et_les_liens() {
+            let _seul = SERIE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let d = dossier("preserver");
+            let fichier = d.join("fichier");
+            let lien = d.join("lien");
+            let fermee = d.join("fermee");
+            std::fs::write(&fichier, b"temoin").unwrap();
+            drop(UnixListener::bind(&fermee).unwrap());
+            std::os::unix::fs::symlink(&fermee, &lien).unwrap();
+            for chemin in [&fichier, &lien] {
+                for remplacer in [true, false] {
+                    preparer_dans(chemin, remplacer);
+                    assert!(PRISE.lock().unwrap().take().is_none(), "{chemin:?}");
+                }
+            }
+            assert_eq!(std::fs::read(&fichier).unwrap(), b"temoin");
+            assert_eq!(std::fs::read_link(&lien).unwrap(), fermee);
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+
+        #[test]
+        fn une_seule_preparation_peut_remplacer_une_prise() {
+            let _seul = SERIE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let d = dossier("concurrence");
+            let chemin = d.join("p.prise");
+            drop(UnixListener::bind(&chemin).unwrap());
+            let dossier_tenu = std::fs::File::open(&d).unwrap();
+            dossier_tenu.try_lock().unwrap();
+            for remplacer in [false, true] {
+                preparer_dans(&chemin, remplacer);
+                assert!(PRISE.lock().unwrap().take().is_none(), "remplacement concurrent");
+            }
+            drop(dossier_tenu);
+            preparer_dans(&chemin, false);
+            let nouvelle = PRISE.lock().unwrap().take().expect("prise après le verrou");
+            let _client = UnixStream::connect(&chemin).unwrap();
+            nouvelle.set_nonblocking(true).unwrap();
+            assert!(nouvelle.accept().is_ok());
+            std::fs::remove_dir_all(&d).unwrap();
+        }
 
         /// Une prise d'une fenêtre partie (plus personne n'écoute) est remplacée par la nouvelle.
         #[test]
@@ -775,7 +862,7 @@ mod windows {
                     drop(tenu);
                     p
                 };
-                (!poignee.is_null() && poignee != INVALIDE).then_some(Tube(poignee))
+                (!poignee.is_null() && poignee != INVALIDE).then(|| Tube(poignee))
             }
 
             /// Attend qu'un client se branche ; faux sur une erreur.
@@ -878,8 +965,15 @@ mod windows {
             }
         }
 
+        #[cfg(test)]
+        std::thread_local! {
+            pub(super) static FERMETURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+
         impl Drop for Tube {
             fn drop(&mut self) {
+                #[cfg(test)]
+                FERMETURES.set(FERMETURES.get().saturating_add(1));
                 // SAFETY: la poignée vient de CreateNamedPipeW (valide, vérifié) et n'est refermée qu'ici, une fois.
                 unsafe {
                     CloseHandle(self.0);
@@ -895,7 +989,7 @@ mod windows {
             // SAFETY: `nom` (terminé par un zéro) vit pendant l'appel ; aucun attribut de sécurité (nul) ; la
             // poignée est gardée par `Tube` et refermée une seule fois.
             let p = unsafe { CreateNamedPipeW(nom.as_ptr(), 0x3, MODE, 255, 64, 64, 0, std::ptr::null()) };
-            (!p.is_null() && p != INVALIDE).then_some(Tube(p))
+            (!p.is_null() && p != INVALIDE).then(|| Tube(p))
         }
 
         /// Ramène la fenêtre `h` devant : restaurée si elle est réduite (sans attendre son fil), puis au premier plan
@@ -934,6 +1028,19 @@ mod windows {
             assert!(regle::sid_valide(&sid), "{sid}");
             let session = systeme::session_de(std::process::id()).expect("session");
             assert!(regle::nom_tube(&sid, session).is_some());
+        }
+
+        #[test]
+        fn une_creation_refusee_ne_ferme_aucune_poignee() {
+            let n = nom("fermeture");
+            let premier = systeme::Tube::creer(&n, &sddl()).expect("premier tube");
+            let avant = systeme::FERMETURES.get();
+            assert!(systeme::Tube::creer(&n, &sddl()).is_none());
+            assert_eq!(systeme::FERMETURES.get(), avant, "deuxième instance refusée");
+            assert!(systeme::essai_imposteur("nom sans préfixe de tube").is_none());
+            assert_eq!(systeme::FERMETURES.get(), avant, "nom refusé");
+            drop(premier);
+            assert_eq!(systeme::FERMETURES.get(), avant + 1);
         }
 
         /// Première instance exigée : un tube du même nom déjà là, pas de second. D'abord le nôtre (une instance
