@@ -2199,7 +2199,7 @@ fn appliquer_choix(ligne: String) -> bool {
             "{}",
             tr!(
                 "Windows seulement : ces réglages sont ceux de Microsoft Defender.",
-                "Windows only: these settings are Microsoft Defender's."
+                "Windows only: these settings belong to Microsoft Defender."
             )
         );
         false
