@@ -10,3 +10,6 @@ tests/corpus-detection/** -text
 # Le catalogue exporté, comparé octet pour octet au catalogue compilé (logiciels::tests) : la CI Windows le lirait
 # en CRLF.
 outils/catalogue-sources.json text eol=lf
+# Le guide des extensions : des essais y cherchent un bloc d'exemple par sa première ligne entière (plugins::tests) ; la CI
+# Windows le lisait en CRLF et ne le trouvait plus.
+extensions/LISEZMOI.md text eol=lf
