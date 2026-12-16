@@ -3,33 +3,6 @@
   "admis": [
     {
       "source": "arch",
-      "identifiant": "audacity",
-      "constat": "perime",
-      "detail": "extra/audacity 3.7.9 depuis le 2026-09-07T12:40:53.858Z",
-      "raison": "Paquet signalé en retard sur Arch ; pour la 0.98 seulement.",
-      "date": "2026-11-24",
-      "jusqu_au": "2026-12-08"
-    },
-    {
-      "source": "arch",
-      "identifiant": "mullvad-vpn",
-      "constat": "perime",
-      "detail": "extra/mullvad-vpn 2026.5 depuis le 2026-11-13T18:17:15.238Z",
-      "raison": "Paquet signalé en retard sur Arch ; pour la 0.98 seulement.",
-      "date": "2026-11-24",
-      "jusqu_au": "2026-12-08"
-    },
-    {
-      "source": "flathub",
-      "identifiant": "org.torproject.torbrowser-launcher",
-      "constat": "licence",
-      "detail": "catalogue MPL-2.0 ; Flathub : MIT (libre)",
-      "raison": "Flathub décrit le lanceur (MIT), le catalogue Tor Browser lui-même (MPL-2.0) : les deux sont libres.",
-      "date": "2026-11-24",
-      "jusqu_au": "2026-12-08"
-    },
-    {
-      "source": "arch",
       "identifiant": "calibre",
       "constat": "perime",
       "detail": "extra/calibre 9.19.0 depuis le 2026-12-04T08:58:55.427Z",
@@ -39,12 +12,39 @@
     },
     {
       "source": "arch",
+      "identifiant": "librewolf",
+      "constat": "perime",
+      "detail": "extra/librewolf 162.0.0_1 depuis le 2026-12-15T19:14:35.307Z",
+      "raison": "Paquet signalé en retard sur Arch le jour même ; pour la 0.110 seulement.",
+      "date": "2026-12-15",
+      "jusqu_au": "2026-12-29"
+    },
+    {
+      "source": "arch",
+      "identifiant": "audacity",
+      "constat": "perime",
+      "detail": "extra/audacity 3.7.9 depuis le 2026-09-07T12:40:53.858Z",
+      "raison": "Paquet signalé en retard sur Arch depuis septembre ; pour la 0.110 seulement.",
+      "date": "2026-12-15",
+      "jusqu_au": "2026-12-29"
+    },
+    {
+      "source": "arch",
       "identifiant": "proton-vpn-gtk-app",
       "constat": "perime",
-      "detail": "extra/proton-vpn-gtk-app 4.20.0 depuis le 2026-12-07T12:39:04.346Z",
-      "raison": "Paquet signalé en retard sur Arch le jour même ; pour la 0.108.1 seulement.",
-      "date": "2026-12-07",
-      "jusqu_au": "2026-12-21"
+      "detail": "extra/proton-vpn-gtk-app 4.21.0 depuis le 2026-12-15T11:10:00.316Z",
+      "raison": "Paquet signalé en retard sur Arch le jour même ; pour la 0.110 seulement.",
+      "date": "2026-12-15",
+      "jusqu_au": "2026-12-29"
+    },
+    {
+      "source": "flathub",
+      "identifiant": "org.torproject.torbrowser-launcher",
+      "constat": "licence",
+      "detail": "catalogue MPL-2.0 ; Flathub : MIT (libre)",
+      "raison": "Flathub décrit le lanceur (MIT), le catalogue Tor Browser lui-même (MPL-2.0) : les deux sont libres.",
+      "date": "2026-12-15",
+      "jusqu_au": "2026-12-29"
     }
   ]
 }
