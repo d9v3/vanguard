@@ -6,9 +6,9 @@
       "identifiant": "calibre",
       "constat": "perime",
       "detail": "extra/calibre 9.19.0 depuis le 2026-12-04T08:58:55.427Z",
-      "raison": "Paquet signalé en retard sur Arch depuis quelques heures ; pour la 0.106 seulement.",
-      "date": "2026-12-04",
-      "jusqu_au": "2026-12-18"
+      "raison": "Paquet signalé en retard sur Arch depuis le 4 déc. ; admission du 4 déc. échue le 18, reprise pour la 0.110.1 seulement.",
+      "date": "2026-12-19",
+      "jusqu_au": "2026-12-29"
     },
     {
       "source": "arch",
@@ -44,6 +44,15 @@
       "detail": "catalogue MPL-2.0 ; Flathub : MIT (libre)",
       "raison": "Flathub décrit le lanceur (MIT), le catalogue Tor Browser lui-même (MPL-2.0) : les deux sont libres.",
       "date": "2026-12-15",
+      "jusqu_au": "2026-12-29"
+    },
+    {
+      "source": "arch",
+      "identifiant": "signal-desktop",
+      "constat": "perime",
+      "detail": "extra/signal-desktop 8.38.0 depuis le 2026-12-17T19:39:46.671Z",
+      "raison": "Paquet signalé en retard sur Arch depuis deux jours ; pour la 0.110.1 seulement.",
+      "date": "2026-12-19",
       "jusqu_au": "2026-12-29"
     }
   ]

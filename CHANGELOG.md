@@ -9,6 +9,15 @@ jour est permise ; elles se suivent dans le paragraphe de leur journée. Seule l
 téléchargement et garde son étiquette dans le dépôt. Le commit de chaque version porte son numéro à la fin de son
 titre : `git log --oneline -F --grep '(v0.62.0)'`, par exemple, le retrouve, pour la recompiler au besoin.
 
+## 19 décembre 2026 : version 0.110.1
+
+- **Dépendances des essais.** wasmtime 48.0.12 corrige deux failles publiées le 17 décembre 2026 contre la 48.0.11
+  (RUSTSEC-2026-0691 et RUSTSEC-2026-0692). wasmtime ne sert qu'aux essais, pour comparer le moteur YARA de Vanguard à
+  YARA-X : il n'entre pas dans les programmes publiés, dont le comportement ne change pas. La mise à jour remet au vert
+  la vérification de chaque nuit, qui refuse toute faille connue.
+- Sources des logiciels : Signal et Calibre, signalés en retard sur Arch, sont admis jusqu'au 29 décembre 2026, avec
+  les quatre admissions de la 0.110.0.
+
 ## 15 décembre 2026 : version 0.110.0
 
 - **Depuis le dernier bilan.** Vanguard indique « réglé » seulement après avoir revérifié le même élément et

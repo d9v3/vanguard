@@ -9,6 +9,15 @@ other in their day's paragraph. Only the latest version has its download page an
 Each version's commit carries its number at the end of its title: `git log --oneline -F --grep '(v0.62.0)'`, for
 example, finds it, to rebuild it if needed.
 
+## December 19, 2026: version 0.110.1
+
+- **Test dependencies.** wasmtime 48.0.12 fixes two advisories published on December 17, 2026 against 48.0.11
+  (RUSTSEC-2026-0691 and RUSTSEC-2026-0692). wasmtime only serves the tests, to compare Vanguard's YARA engine with
+  YARA-X: it is not part of the published programs, whose behavior does not change. The update turns the nightly
+  check green again, which refuses any known advisory.
+- Software sources: Signal and Calibre, flagged out of date on Arch, are admitted until December 29, 2026, along with
+  the four admissions of 0.110.0.
+
 ## December 15, 2026: version 0.110.0
 
 - **Since the last check.** Vanguard marks an issue as fixed only after checking the same item again and finding
