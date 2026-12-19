@@ -255,9 +255,9 @@ semver = "1.0.28"
 # comparent les correspondances, fichier par fichier, et les champs des modules pe et elf. Jamais dans le programme
 # (`cargo tree -e normal` ne le montre pas) : il y amenait wasmtime et cranelift, 150 crates de plus, et du C à
 # compiler pour chaque cible. Seulement les modules dont les règles intégrées ont besoin (pe, elf). YARA-X 1.22.0
-# demande wasmtime 48.0.6 ou plus ; Cargo.lock retient 48.0.8, qui corrige RUSTSEC-2026-0379 (Cranelift, saut mal
-# calculé sur aarch64, depuis la 48.0.7) et les trois failles publiées le 29 oct. 2026 contre la 48.0.7
-# (RUSTSEC-2026-0423, RUSTSEC-2026-0424 et une de vérification de types), ce que cargo deny surveille encore.
+# demande wasmtime 48.0.6 ou plus ; Cargo.lock retient la dernière 48.0.x sans faille connue (48.0.12 au 18 déc. 2026,
+# pour RUSTSEC-2026-0691 et RUSTSEC-2026-0692 publiées la veille contre la 48.0.11), ce que cargo deny et cargo audit
+# surveillent chaque nuit : une nouvelle faille se corrige par `cargo update -p wasmtime`, puis `cargo vet`.
 # Hors de Miri (outils/preuves.sh) : yara-x 1.22.0 ne compile pas sous cfg(miri) (wasmtime y retire
 # `unload_process_handlers`), et ses essais d'oracle n'ont rien à y faire (aucun unsafe de Vanguard).
 [target.'cfg(not(miri))'.dev-dependencies]
